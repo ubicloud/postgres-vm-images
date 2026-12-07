@@ -33,7 +33,8 @@ cd /tmp/wal-g
 export GOEXPERIMENT=jsonv2
 git init
 git remote add origin https://github.com/wal-g/wal-g.git
-git fetch origin --depth 1 8ea25d064a4d36eaa993659e043785e938459fb2
+# v3.0.10
+git fetch origin --depth 1 c4f30d45e0ff829df1ca68033992e48c16051fcc
 git reset --hard FETCH_HEAD
 
 echo "[setup_packages.sh] Running make deps (downloading Go dependencies)..."
