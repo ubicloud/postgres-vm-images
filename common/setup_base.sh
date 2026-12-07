@@ -39,7 +39,7 @@ echo "=== [setup_base.sh] Generating en_US.UTF-8 locale ==="
 apt-get install -y locales
 locale-gen en_US.UTF-8
 for loc in C C.utf8 POSIX en_US.utf8; do
-    locale -a | grep -qixF "$loc" || { echo "ERROR: expected locale '$loc' missing after locale-gen"; exit 1; }
+    locale -a | grep -ixF "$loc" >/dev/null || { echo "ERROR: expected locale '$loc' missing after locale-gen"; exit 1; }
 done
 
 echo "=== [setup_base.sh] Updating kernel ==="
@@ -69,7 +69,7 @@ KERNEL_ABI=$(apt-cache depends "linux-image-generic-hwe-${UBUNTU_VERSION_ID}" | 
 # folds them back into linux-modules, so no modules-extra package exists.
 # Install it only when the archive still ships it for this ABI.
 KERNEL_PKGS=("linux-image-$KERNEL_ABI" "linux-headers-$KERNEL_ABI" "linux-tools-$KERNEL_ABI")
-if apt-cache show "linux-modules-extra-$KERNEL_ABI" 2>/dev/null | grep -q "^Package:"; then
+if apt-cache show "linux-modules-extra-$KERNEL_ABI" 2>/dev/null | grep "^Package:" >/dev/null; then
     KERNEL_PKGS+=("linux-modules-extra-$KERNEL_ABI")
 fi
 apt-get install -y "${KERNEL_PKGS[@]}"

@@ -163,7 +163,7 @@ fi
 
 # Copy scripts into the mounted image
 echo "=== Copying scripts to image ==="
-cp -r common ${MOUNT_POINT}/tmp/
+cp -R common ${MOUNT_POINT}/tmp/
 
 # Write architecture and release info for the chroot setup scripts
 cat > ${MOUNT_POINT}/tmp/build_arch.env << EOF
