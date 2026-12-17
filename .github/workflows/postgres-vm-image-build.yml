@@ -332,9 +332,15 @@ jobs:
               copy_args+=(--encrypted --kms-key-id "${kms_key_id}")
             fi
 
-            copied_ami_id=$(aws ec2 copy-image "${copy_args[@]}" --query "ImageId" --output text)
-
-            echo "Copied AMI to ${region}: ${copied_ami_id}"
+            # The source AMI is already in us-west-2, so copy it there only
+            # to encrypt it. A second AMI there uses up the public AMI quota.
+            if [ "${region}" = "us-west-2" ] && [ -z "${kms_key_id}" ]; then
+              copied_ami_id="${ami_id}"
+              echo "Using source AMI in ${region}: ${copied_ami_id}"
+            else
+              copied_ami_id=$(aws ec2 copy-image "${copy_args[@]}" --query "ImageId" --output text)
+              echo "Copied AMI to ${region}: ${copied_ami_id}"
+            fi
             echo "- ${region}: ${copied_ami_id}" >> $GITHUB_STEP_SUMMARY
 
             # Store with account IDs: region:ami_id:account1:account2...
@@ -807,9 +813,15 @@ jobs:
               copy_args+=(--encrypted --kms-key-id "${kms_key_id}")
             fi
 
-            copied_ami_id=$(aws ec2 copy-image "${copy_args[@]}" --query "ImageId" --output text)
-
-            echo "Copied AMI to ${region}: ${copied_ami_id}"
+            # The source AMI is already in us-west-2, so copy it there only
+            # to encrypt it. A second AMI there uses up the public AMI quota.
+            if [ "${region}" = "us-west-2" ] && [ -z "${kms_key_id}" ]; then
+              copied_ami_id="${ami_id}"
+              echo "Using source AMI in ${region}: ${copied_ami_id}"
+            else
+              copied_ami_id=$(aws ec2 copy-image "${copy_args[@]}" --query "ImageId" --output text)
+              echo "Copied AMI to ${region}: ${copied_ami_id}"
+            fi
             echo "- ${region}: ${copied_ami_id}" >> $GITHUB_STEP_SUMMARY
 
             # Store with account IDs: region:ami_id:account1:account2...
