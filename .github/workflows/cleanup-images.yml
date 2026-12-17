@@ -262,47 +262,49 @@ jobs:
 
             echo "Checking ${region} for ${arch} AMI: ${ami_name}"
 
-            # Find AMI by name
-            ami_info=$(aws ec2 describe-images \
+            # A name can match more than one AMI in a region, such as a
+            # source AMI and its copy in us-west-2.
+            ami_infos=$(aws ec2 describe-images \
               --region "${region}" \
               --owners self \
               --filters "Name=name,Values=${ami_name}" \
-              --query "Images[0].[ImageId,BlockDeviceMappings[0].Ebs.SnapshotId]" \
-              --output text 2>/dev/null || echo "None None")
+              --query "Images[].[ImageId,BlockDeviceMappings[0].Ebs.SnapshotId]" \
+              --output text 2>/dev/null || true)
 
-            ami_id=$(echo "${ami_info}" | awk '{print $1}')
-            snapshot_id=$(echo "${ami_info}" | awk '{print $2}')
-
-            if [ "${ami_id}" = "None" ] || [ -z "${ami_id}" ]; then
+            if [ -z "${ami_infos}" ]; then
               echo "  Not found in ${region}"
               echo "- ${region} ${arch}: Not found" >> $GITHUB_STEP_SUMMARY
               return
             fi
 
-            echo "  Found AMI: ${ami_id} (snapshot: ${snapshot_id})"
+            mapfile -t ami_lines <<< "${ami_infos}"
+            for ami_line in "${ami_lines[@]}"; do
+              read -r ami_id snapshot_id <<< "${ami_line}"
+              echo "  Found AMI: ${ami_id} (snapshot: ${snapshot_id})"
 
-            if [ "${{ inputs.dry_run }}" = "true" ]; then
-              echo "  [DRY RUN] Would deregister AMI: ${ami_id}"
-              echo "  [DRY RUN] Would delete snapshot: ${snapshot_id}"
-              echo "- [DRY RUN] ${region} ${arch}: Would delete AMI ${ami_id} + snapshot ${snapshot_id}" >> $GITHUB_STEP_SUMMARY
-            else
-              # Deregister AMI
-              echo "  Deregistering AMI: ${ami_id}"
-              aws ec2 deregister-image \
-                --region "${region}" \
-                --image-id "${ami_id}"
-
-              # Delete snapshot if it exists
-              if [ "${snapshot_id}" != "None" ] && [ -n "${snapshot_id}" ]; then
-                echo "  Deleting snapshot: ${snapshot_id}"
-                aws ec2 delete-snapshot \
+              if [ "${{ inputs.dry_run }}" = "true" ]; then
+                echo "  [DRY RUN] Would deregister AMI: ${ami_id}"
+                echo "  [DRY RUN] Would delete snapshot: ${snapshot_id}"
+                echo "- [DRY RUN] ${region} ${arch}: Would delete AMI ${ami_id} + snapshot ${snapshot_id}" >> $GITHUB_STEP_SUMMARY
+              else
+                # Deregister AMI
+                echo "  Deregistering AMI: ${ami_id}"
+                aws ec2 deregister-image \
                   --region "${region}" \
-                  --snapshot-id "${snapshot_id}" || echo "  Warning: Failed to delete snapshot ${snapshot_id}"
-              fi
+                  --image-id "${ami_id}"
 
-              echo "  Cleaned up AMI ${ami_id} and snapshot ${snapshot_id} in ${region}"
-              echo "- ${region} ${arch}: Deleted AMI ${ami_id} + snapshot ${snapshot_id}" >> $GITHUB_STEP_SUMMARY
-            fi
+                # Delete snapshot if it exists
+                if [ "${snapshot_id}" != "None" ] && [ -n "${snapshot_id}" ]; then
+                  echo "  Deleting snapshot: ${snapshot_id}"
+                  aws ec2 delete-snapshot \
+                    --region "${region}" \
+                    --snapshot-id "${snapshot_id}" || echo "  Warning: Failed to delete snapshot ${snapshot_id}"
+                fi
+
+                echo "  Cleaned up AMI ${ami_id} and snapshot ${snapshot_id} in ${region}"
+                echo "- ${region} ${arch}: Deleted AMI ${ami_id} + snapshot ${snapshot_id}" >> $GITHUB_STEP_SUMMARY
+              fi
+            done
           }
 
           # Process each region
