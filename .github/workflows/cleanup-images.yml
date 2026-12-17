@@ -94,6 +94,83 @@ jobs:
             echo "- arm64: ${arm64_image_name}" >> $GITHUB_STEP_SUMMARY
           fi
 
+      - name: Install AWS CLI
+        if: ${{ inputs.cleanup_aws_ami }}
+        run: |
+          curl -sL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+          unzip -q awscliv2.zip
+          sudo ./aws/install --update
+          aws --version
+
+      - name: Find AWS AMIs
+        if: ${{ inputs.cleanup_aws_ami }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: |
+          git clone --depth 1 https://github.com/ubicloud/ubicloud.git ubicloud
+
+          # The newest migration with rows for a family holds the AMIs new
+          # servers boot from and the ones its down migration rolls back to.
+          : > protected-amis.txt
+          for family in ubuntu-2604 ubuntu-2204; do
+            row="\\[\"${family}\",[[:space:]]*\"[^\"]+\",[[:space:]]*\"(x64|arm64)\",[^]]*\\]"
+            migration=$(grep -lE "${row}" ubicloud/migrate/*.rb | sort | tail -1)
+            if [ -z "${migration}" ]; then
+              echo "::error::No ${family} AMI migration found in ubicloud"
+              exit 1
+            fi
+            echo "Protecting ${family} AMIs in ${migration#ubicloud/}"
+            grep -oE "${row}" "${migration}" | grep -oE 'ami-[0-9a-f]+' >> protected-amis.txt
+          done
+
+          echo "### AWS AMIs" >> $GITHUB_STEP_SUMMARY
+
+          names=()
+          if [ "${{ inputs.architecture }}" = "x64" ] || [ "${{ inputs.architecture }}" = "both" ]; then
+            names+=("x64:${{ steps.set_image_names.outputs.x64_image_name }}")
+          fi
+          if [ "${{ inputs.architecture }}" = "arm64" ] || [ "${{ inputs.architecture }}" = "both" ]; then
+            names+=("arm64:${{ steps.set_image_names.outputs.arm64_image_name }}")
+          fi
+
+          : > aws-amis.txt
+          IFS=',' read -ra REGION_ARRAY <<< "${{ inputs.aws_ami_regions }}"
+          for region in "${REGION_ARRAY[@]}"; do
+            region=$(echo "$region" | xargs)
+            for name in "${names[@]}"; do
+              arch=${name%%:*}
+              ami_name=${name#*:}
+              echo "Checking ${region} for ${arch} AMI: ${ami_name}"
+
+              # A name can match more than one AMI in a region, such as a
+              # source AMI and its copy in us-west-2.
+              ami_infos=$(aws ec2 describe-images \
+                --region "${region}" \
+                --owners self \
+                --filters "Name=name,Values=${ami_name}" \
+                --query "Images[].[ImageId,BlockDeviceMappings[0].Ebs.SnapshotId]" \
+                --output text)
+
+              if [ -z "${ami_infos}" ]; then
+                echo "  Not found in ${region}"
+                echo "- ${region} ${arch}: Not found" >> $GITHUB_STEP_SUMMARY
+                continue
+              fi
+              sed "s/^/  Found AMI: /" <<< "${ami_infos}"
+              sed "s/^/${region} ${arch} /" <<< "${ami_infos}" >> aws-amis.txt
+            done
+          done
+
+          # Fail before any cleanup step deletes something.
+          if protected=$(grep -wFf protected-amis.txt aws-amis.txt); then
+            echo "::error::Refusing to clean up AMIs that ubicloud uses:"
+            echo "${protected}"
+            echo "- PROTECTED, in ubicloud's latest image migration:" >> $GITHUB_STEP_SUMMARY
+            sed 's/^/  - /' <<< "${protected}" >> $GITHUB_STEP_SUMMARY
+            exit 1
+          fi
+
       - name: Install MinIO client
         if: ${{ inputs.cleanup_minio || inputs.cleanup_r2 }}
         run: |
@@ -237,14 +314,6 @@ jobs:
             cleanup_file "${{ steps.set_image_names.outputs.arm64_image_name }}" "arm64"
           fi
 
-      - name: Install AWS CLI
-        if: ${{ inputs.cleanup_aws_ami }}
-        run: |
-          curl -sL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
-          unzip -q awscliv2.zip
-          sudo ./aws/install --update
-          aws --version
-
       - name: Cleanup AWS AMIs
         if: ${{ inputs.cleanup_aws_ami }}
         env:
@@ -253,71 +322,31 @@ jobs:
         run: |
           echo "### AWS AMI Cleanup" >> $GITHUB_STEP_SUMMARY
 
-          regions="${{ inputs.aws_ami_regions }}"
+          mapfile -t amis < aws-amis.txt
+          for ami in "${amis[@]}"; do
+            read -r region arch ami_id snapshot_id <<< "${ami}"
 
-          cleanup_ami() {
-            local ami_name=$1
-            local arch=$2
-            local region=$3
+            if [ "${{ inputs.dry_run }}" = "true" ]; then
+              echo "  [DRY RUN] Would deregister AMI: ${ami_id}"
+              echo "  [DRY RUN] Would delete snapshot: ${snapshot_id}"
+              echo "- [DRY RUN] ${region} ${arch}: Would delete AMI ${ami_id} + snapshot ${snapshot_id}" >> $GITHUB_STEP_SUMMARY
+            else
+              # Deregister AMI
+              echo "  Deregistering AMI: ${ami_id}"
+              aws ec2 deregister-image \
+                --region "${region}" \
+                --image-id "${ami_id}"
 
-            echo "Checking ${region} for ${arch} AMI: ${ami_name}"
-
-            # A name can match more than one AMI in a region, such as a
-            # source AMI and its copy in us-west-2.
-            ami_infos=$(aws ec2 describe-images \
-              --region "${region}" \
-              --owners self \
-              --filters "Name=name,Values=${ami_name}" \
-              --query "Images[].[ImageId,BlockDeviceMappings[0].Ebs.SnapshotId]" \
-              --output text 2>/dev/null || true)
-
-            if [ -z "${ami_infos}" ]; then
-              echo "  Not found in ${region}"
-              echo "- ${region} ${arch}: Not found" >> $GITHUB_STEP_SUMMARY
-              return
-            fi
-
-            mapfile -t ami_lines <<< "${ami_infos}"
-            for ami_line in "${ami_lines[@]}"; do
-              read -r ami_id snapshot_id <<< "${ami_line}"
-              echo "  Found AMI: ${ami_id} (snapshot: ${snapshot_id})"
-
-              if [ "${{ inputs.dry_run }}" = "true" ]; then
-                echo "  [DRY RUN] Would deregister AMI: ${ami_id}"
-                echo "  [DRY RUN] Would delete snapshot: ${snapshot_id}"
-                echo "- [DRY RUN] ${region} ${arch}: Would delete AMI ${ami_id} + snapshot ${snapshot_id}" >> $GITHUB_STEP_SUMMARY
-              else
-                # Deregister AMI
-                echo "  Deregistering AMI: ${ami_id}"
-                aws ec2 deregister-image \
+              # Delete snapshot if it exists
+              if [ "${snapshot_id}" != "None" ] && [ -n "${snapshot_id}" ]; then
+                echo "  Deleting snapshot: ${snapshot_id}"
+                aws ec2 delete-snapshot \
                   --region "${region}" \
-                  --image-id "${ami_id}"
-
-                # Delete snapshot if it exists
-                if [ "${snapshot_id}" != "None" ] && [ -n "${snapshot_id}" ]; then
-                  echo "  Deleting snapshot: ${snapshot_id}"
-                  aws ec2 delete-snapshot \
-                    --region "${region}" \
-                    --snapshot-id "${snapshot_id}" || echo "  Warning: Failed to delete snapshot ${snapshot_id}"
-                fi
-
-                echo "  Cleaned up AMI ${ami_id} and snapshot ${snapshot_id} in ${region}"
-                echo "- ${region} ${arch}: Deleted AMI ${ami_id} + snapshot ${snapshot_id}" >> $GITHUB_STEP_SUMMARY
+                  --snapshot-id "${snapshot_id}" || echo "  Warning: Failed to delete snapshot ${snapshot_id}"
               fi
-            done
-          }
 
-          # Process each region
-          IFS=',' read -ra REGION_ARRAY <<< "$regions"
-          for region in "${REGION_ARRAY[@]}"; do
-            region=$(echo "$region" | xargs)
-
-            if [ "${{ inputs.architecture }}" = "x64" ] || [ "${{ inputs.architecture }}" = "both" ]; then
-              cleanup_ami "${{ steps.set_image_names.outputs.x64_image_name }}" "x64" "${region}"
-            fi
-
-            if [ "${{ inputs.architecture }}" = "arm64" ] || [ "${{ inputs.architecture }}" = "both" ]; then
-              cleanup_ami "${{ steps.set_image_names.outputs.arm64_image_name }}" "arm64" "${region}"
+              echo "  Cleaned up AMI ${ami_id} and snapshot ${snapshot_id} in ${region}"
+              echo "- ${region} ${arch}: Deleted AMI ${ami_id} + snapshot ${snapshot_id}" >> $GITHUB_STEP_SUMMARY
             fi
           done
 
