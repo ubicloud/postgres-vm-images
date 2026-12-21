@@ -42,6 +42,21 @@ for loc in C C.utf8 POSIX en_US.utf8; do
     grep -qixF "$loc" <<<"$(locale -a)" || { echo "ERROR: expected locale '$loc' missing after locale-gen"; exit 1; }
 done
 
+echo "=== [setup_base.sh] Installing legacy time zone names ==="
+
+# Since 24.04, tzdata no longer ships the backward-compatible zone names
+# (US/Eastern, GB, Japan, ...); they moved to tzdata-legacy. PostgreSQL reads
+# zone names from the system zoneinfo, so without it a client that sets one of
+# them fails with 'time zone "US/Eastern" not recognized', where jammy accepted
+# it. Jammy's tzdata still has these names and has no tzdata-legacy package.
+apt-get install -y tzdata
+if [ "${UBUNTU_RELEASE}" -ge 2404 ]; then
+    apt-get install -y tzdata-legacy
+fi
+for tz in US/Eastern GB Japan; do
+    [ -e "/usr/share/zoneinfo/$tz" ] || { echo "ERROR: legacy time zone '$tz' missing"; exit 1; }
+done
+
 echo "=== [setup_base.sh] Updating kernel ==="
 
 # Ubuntu 26.04 (kernel 7.x) builds the initramfs with dracut, whose default
