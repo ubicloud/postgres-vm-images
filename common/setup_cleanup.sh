@@ -41,7 +41,7 @@ if command -v dracut >/dev/null 2>&1; then
     dracut --force --no-hostonly --regenerate-all
     for img in /boot/initrd.img-*; do
         [ -e "$img" ] || continue
-        if lsinitrd "$img" 2>/dev/null | grep -Eq 'loop[0-9]+p[0-9]+|/dev/mapper/loop'; then
+        if grep -Eq 'loop[0-9]+p[0-9]+|/dev/mapper/loop' < <(lsinitrd "$img" 2>/dev/null); then
             echo "ERROR: $img references a build-host loop device; refusing to ship"
             exit 1
         fi
