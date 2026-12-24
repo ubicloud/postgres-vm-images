@@ -99,7 +99,7 @@ mkdir -p /tmp/walg_archive
 cd /tmp/walg_archive
 git init
 git remote add origin https://github.com/wal-g/walg_archive.git
-git fetch origin --depth 1 ed5674da1a6bbd403ecda971134a67a824b70a2f
+git fetch origin --depth 1 ba6cc896460091080e11b6142d748b35b9904fac
 git reset --hard FETCH_HEAD
 
 for PG_VERSION in 16 17 18 19; do
